@@ -1,11 +1,11 @@
 /* LawVault v8 beta — service worker.
-   Cache-first for same-origin assets and data; navigation requests try
+   Stale-while-revalidate for same-origin assets and data; navigation requests try
    the network first and fall back to the cached homepage when offline.
    Cache name is new for the v8 beta so older caches are purged and the
    beta never mixes with the stable release's cache.
    Note: Google Sheet reads (docs.google.com) are cross-origin and are
    never cached here, so Sheet edits show up without a cache purge. */
-var CACHE = 'lawvault-v8-beta-2';
+var CACHE = 'lawvault-v8-beta-3';
 var CORE = [
   './',
   './index.html',
@@ -21,6 +21,12 @@ var CORE = [
   './assets/images/icon-512.png',
   './assets/img/keyframe-library.webp',
   './assets/img/keyframe-library-sm.webp',
+  './assets/img/keyframe-shelves.webp',
+  './assets/img/keyframe-shelves-sm.webp',
+  './assets/img/keyframe-scales.webp',
+  './assets/img/keyframe-scales-sm.webp',
+  './assets/img/keyframe-book.webp',
+  './assets/img/keyframe-book-sm.webp',
   './data/site-config.json',
   './data/content.json',
   './data/sheets-config.json',
@@ -64,17 +70,18 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
-  // cache-first for same-origin assets and data
+  // stale-while-revalidate: serve cache instantly, refresh it in the
+  // background so updates land on the next visit instead of never.
   event.respondWith(
     caches.match(req).then(function (hit) {
-      if (hit) return hit;
-      return fetch(req).then(function (res) {
+      var network = fetch(req).then(function (res) {
         if (res && res.ok) {
           var copy = res.clone();
           caches.open(CACHE).then(function (c) { c.put(req, copy); });
         }
         return res;
-      });
+      }).catch(function () { return hit; });
+      return hit || network;
     })
   );
 });
