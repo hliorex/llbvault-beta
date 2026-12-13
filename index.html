@@ -36,12 +36,21 @@
     else if (conn.saveData || /^(slow-)?2g$/.test(conn.effectiveType || '')) tier = 'low';
     else if (cores > 0 && cores <= 2) tier = 'low';
     else if (mem > 0 && mem <= 1.5) tier = 'low';
-    else if (coarse && w < 820) tier = (cores >= 6 && (mem === 0 || mem >= 4)) ? 'medium' : 'low';
+    else if (coarse && w < 820) tier = (cores === 0 || cores >= 3) ? 'medium' : 'low';
     else if (cores >= 8 && (mem === 0 || mem >= 8)) tier = 'high';
     else if (cores >= 4 || cores === 0) tier = 'medium';
     else tier = 'low';
     if (tier === 'high' && conn.effectiveType === '3g') tier = 'medium';
   } catch (e) { tier = 'low'; }
+  /* Visitor override (footer Motion toggle / ?motion=full|lite|auto):
+     full = always run the film, lite = always static, auto = detected. */
+  try {
+    var q = new URLSearchParams(location.search).get('motion');
+    if (q === 'full' || q === 'lite' || q === 'auto') localStorage.setItem('lv8-motion', q);
+    var pref = localStorage.getItem('lv8-motion');
+    if (pref === 'full' && tier !== 'high') tier = 'medium';
+    else if (pref === 'lite') tier = 'low';
+  } catch (e) {}
   document.documentElement.setAttribute('data-tier', tier);
   try {
     if ((tier === 'high' || tier === 'medium') && !sessionStorage.getItem('lv8-seen')) {
