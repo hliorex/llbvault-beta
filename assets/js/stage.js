@@ -154,65 +154,155 @@
     }, 1500);
   }
 
-  /* Motion preference toggle in the footer (Auto / Full / Lite).
+  /* Animations settings in the footer: Auto (default) / Full / Light /
+     Custom. Custom is a personal set: scroll camera film, sliding
+     cards, blur & grain effects, opening preloader — each on or off.
      Stored in localStorage; the inline tier script applies it pre-paint. */
-  (function motionToggle() {
+  (function animationSettings() {
     var footer = document.querySelector('.site-footer');
     if (!footer) return;
     var pref = 'auto';
-    try { pref = localStorage.getItem('lv8-motion') || 'auto'; } catch (e) {}
+    var custom = { film: true, cards: true, effects: false, preloader: true };
+    try {
+      pref = localStorage.getItem('lv8-motion') || 'auto';
+      var saved = JSON.parse(localStorage.getItem('lv8-custom') || '{}');
+      for (var k in custom) if (typeof saved[k] === 'boolean') custom[k] = saved[k];
+    } catch (e) {}
+    var label = pref === 'lite' ? 'Light' : pref.charAt(0).toUpperCase() + pref.slice(1);
     var row = document.createElement('div');
     row.className = 'motion-row';
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'motion-btn';
-    btn.textContent = 'Animations: ' + pref.charAt(0).toUpperCase() + pref.slice(1);
-    btn.setAttribute('aria-label', 'Animations preference: ' + pref + '. Tap to change.');
-    btn.addEventListener('click', function () {
-      var next = pref === 'auto' ? 'full' : pref === 'full' ? 'lite' : 'auto';
-      try { localStorage.setItem('lv8-motion', next); } catch (e) {}
-      location.reload();
-    });
+    btn.textContent = 'Animations: ' + label + ' \u25be';
+    btn.setAttribute('aria-label', 'Animations settings, currently ' + label + '. Tap to change.');
     row.appendChild(btn);
     footer.appendChild(row);
+
+    var panel = null;
+    btn.addEventListener('click', function () {
+      if (panel) { panel.remove(); panel = null; return; }
+      var mode = pref;
+      var draft = { film: custom.film, cards: custom.cards, effects: custom.effects, preloader: custom.preloader };
+      panel = document.createElement('div');
+      panel.className = 'anim-panel';
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-label', 'Animations settings');
+      var modes = [['auto', 'Auto'], ['full', 'Full'], ['lite', 'Light'], ['custom', 'Custom']];
+      var toggles = [
+        ['film', 'Scroll camera film', 'The library flies as you scroll'],
+        ['cards', 'Sliding cards', 'Chapter cards slide in and out'],
+        ['effects', 'Blur & grain effects', 'Extra polish, heavier on the phone'],
+        ['preloader', 'Opening preloader', 'Wordmark curtain on first open']
+      ];
+      panel.innerHTML =
+        '<p class="anim-prompt-title">Animations</p>' +
+        '<p class="anim-prompt-text">Auto matches your device and is the default. ' +
+        'Custom lets you build your own set.</p>' +
+        '<div class="anim-modes">' + modes.map(function (m) {
+          return '<button type="button" class="anim-mode" data-mode="' + m[0] + '">' + m[1] + '</button>';
+        }).join('') + '</div>' +
+        '<div class="anim-custom">' + toggles.map(function (t) {
+          return '<label class="anim-toggle"><span><strong>' + t[1] + '</strong>' +
+            '<small>' + t[2] + '</small></span>' +
+            '<input type="checkbox" data-key="' + t[0] + '"><i></i></label>';
+        }).join('') + '</div>' +
+        '<button type="button" class="anim-apply">Apply</button>' +
+        '<button type="button" class="anim-prompt-close" aria-label="Close">\u00d7</button>';
+      document.body.appendChild(panel);
+      requestAnimationFrame(function () { panel.classList.add('show'); });
+
+      function paint() {
+        panel.querySelectorAll('.anim-mode').forEach(function (b) {
+          b.classList.toggle('on', b.getAttribute('data-mode') === mode);
+        });
+        panel.querySelector('.anim-custom').style.display = mode === 'custom' ? '' : 'none';
+        panel.querySelectorAll('input[data-key]').forEach(function (input) {
+          input.checked = !!draft[input.getAttribute('data-key')];
+        });
+      }
+      paint();
+      panel.querySelectorAll('.anim-mode').forEach(function (b) {
+        b.addEventListener('click', function () { mode = b.getAttribute('data-mode'); paint(); });
+      });
+      panel.querySelectorAll('input[data-key]').forEach(function (input) {
+        input.addEventListener('change', function () {
+          draft[input.getAttribute('data-key')] = input.checked;
+        });
+      });
+      panel.querySelector('.anim-prompt-close').addEventListener('click', function () {
+        panel.remove(); panel = null;
+      });
+      panel.querySelector('.anim-apply').addEventListener('click', function () {
+        try {
+          localStorage.setItem('lv8-motion', mode);
+          localStorage.setItem('lv8-custom', JSON.stringify(draft));
+          localStorage.setItem('lv8-asked', '1');
+        } catch (e) {}
+        location.reload();
+      });
+    });
   })();
 
-  /* First visit: ask about animations once. The choice is stored and
-     can be changed anytime from the footer Animations toggle. */
-  (function animationPrompt() {
-    var asked = null, pref = null;
-    try {
-      asked = localStorage.getItem('lv8-asked');
-      pref = localStorage.getItem('lv8-motion');
-    } catch (e) {}
-    if (asked || pref) return;
-    var box = document.createElement('div');
-    box.className = 'anim-prompt';
-    box.setAttribute('role', 'dialog');
-    box.setAttribute('aria-label', 'Animation preference');
-    box.innerHTML =
-      '<p class="anim-prompt-title">Cinematic animations?</p>' +
-      '<p class="anim-prompt-text">LawVault can fly you through the library as you scroll. ' +
-      'Choose full animations, or a light and fast version. You can change this anytime ' +
-      'from the Animations setting in the footer.</p>' +
-      '<div class="anim-prompt-btns">' +
-      '<button type="button" class="anim-btn anim-btn-full">Full animations</button>' +
-      '<button type="button" class="anim-btn anim-btn-lite">Light &amp; fast</button>' +
-      '</div>' +
-      '<button type="button" class="anim-prompt-close" aria-label="Dismiss">\u00d7</button>';
-    document.body.appendChild(box);
-    requestAnimationFrame(function () { box.classList.add('show'); });
-    function choose(value) {
-      try {
-        localStorage.setItem('lv8-asked', '1');
-        if (value) localStorage.setItem('lv8-motion', value);
-      } catch (e) {}
-      if (value && ((value === 'full') !== cinematic)) location.reload();
-      else { box.classList.remove('show'); setTimeout(function () { box.remove(); }, 500); }
+  /* Scroll reveals for the whole page, not just the stage: every
+     section, card and list item in the sheet and footer rises in as
+     it enters the viewport, staggered within its group. Only when
+     animations are on (cinematic tier, sliding cards not switched
+     off in Custom); otherwise everything is simply visible. */
+  (function scrollReveals() {
+    if (!cinematic || root.getAttribute('data-anim-cards') === 'off') return;
+    if (!('IntersectionObserver' in window)) return;
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (en.isIntersecting) {
+          en.target.classList.add('revealed');
+          io.unobserve(en.target);
+        }
+      });
+    }, { threshold: 0.12, rootMargin: '0px 0px -6% 0px' });
+    var fxCycle = ['up', 'zoom', 'up', 'blur'];
+    function tag(el, delay, fx) {
+      if (!el || el.classList.contains('reveal-init')) return;
+      el.classList.add('reveal-init');
+      if (fx) el.setAttribute('data-fx', fx);
+      if (delay) el.style.transitionDelay = delay + 'ms';
+      io.observe(el);
     }
-    box.querySelector('.anim-btn-full').addEventListener('click', function () { choose('full'); });
-    box.querySelector('.anim-btn-lite').addEventListener('click', function () { choose('lite'); });
-    box.querySelector('.anim-prompt-close').addEventListener('click', function () { choose(null); });
+    function scan(scope) {
+      var groups = [
+        '.chapter-tag',
+        '.sheet .block > .card',
+        '#today', '#updates',
+        '.footer-cols > *', '.footer-word'
+      ];
+      groups.forEach(function (sel) {
+        scope.querySelectorAll(sel).forEach(function (el, i) {
+          var fx = 'up';
+          if (sel === '.chapter-tag') fx = 'left';
+          else if (sel === '.sheet .block > .card') fx = i % 2 ? 'right' : 'left';
+          else if (sel === '#today') fx = 'left';
+          else if (sel === '#updates') fx = 'right';
+          else if (sel === '.footer-word') fx = 'zoomblur';
+          else if (sel === '.footer-cols > *') fx = i % 2 ? 'right' : 'left';
+          tag(el, 0, fx);
+        });
+      });
+      /* dynamic list items, staggered within their container */
+      var bodies = '#todayBody, #updatesBody, #casesBody, #papersBody, ' +
+        '#examBody, #pendingBody, #contactBody, .subj-grid, .sem-tabs';
+      scope.querySelectorAll(bodies).forEach(function (box) {
+        Array.prototype.forEach.call(box.children, function (el, i) {
+          tag(el, Math.min(i, 6) * 70, fxCycle[i % fxCycle.length]);
+        });
+      });
+    }
+    scan(document);
+    var sheetEl = document.getElementById('library');
+    if (sheetEl && 'MutationObserver' in window) {
+      var mo = new MutationObserver(function () { scan(sheetEl); });
+      mo.observe(sheetEl, { childList: true, subtree: true });
+      setTimeout(function () { mo.disconnect(); }, 30000);
+    }
   })();
 
   if (!cinematic) {
@@ -319,8 +409,10 @@
 
     /* cards + film narrowing */
     var active = -1, activeE = 0;
+    var snapCards = root.getAttribute('data-anim-cards') === 'off';
     CARDS.forEach(function (w, i) {
       var e = cardAmount(u, w);
+      if (snapCards) e = e > 0.5 ? 1 : 0;
       if (cards[i]) styleCard(cards[i], e, w.side);
       if (e > activeE) { activeE = e; active = i; }
     });
