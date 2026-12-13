@@ -5,7 +5,7 @@
    beta never mixes with the stable release's cache.
    Note: Google Sheet reads (docs.google.com) are cross-origin and are
    never cached here, so Sheet edits show up without a cache purge. */
-var CACHE = 'lawvault-v8-beta';
+var CACHE = 'lawvault-v8-beta-2';
 var CORE = [
   './',
   './index.html',

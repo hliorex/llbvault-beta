@@ -46,14 +46,23 @@
      full = always run the film, lite = always static, auto = detected. */
   try {
     var q = new URLSearchParams(location.search).get('motion');
-    if (q === 'full' || q === 'lite' || q === 'auto') localStorage.setItem('lv8-motion', q);
+    if (q === 'full' || q === 'lite' || q === 'auto' || q === 'custom') localStorage.setItem('lv8-motion', q);
     var pref = localStorage.getItem('lv8-motion');
     if (pref === 'full' && tier !== 'high') tier = 'medium';
     else if (pref === 'lite') tier = 'low';
+    else if (pref === 'custom') {
+      var c = {};
+      try { c = JSON.parse(localStorage.getItem('lv8-custom') || '{}'); } catch (e2) {}
+      tier = c.film === false ? 'low' : (c.effects ? 'high' : 'medium');
+      if (c.cards === false) document.documentElement.setAttribute('data-anim-cards', 'off');
+      if (c.preloader === false) document.documentElement.setAttribute('data-anim-preloader', 'off');
+    }
   } catch (e) {}
   document.documentElement.setAttribute('data-tier', tier);
   try {
-    if ((tier === 'high' || tier === 'medium') && !sessionStorage.getItem('lv8-seen')) {
+    if ((tier === 'high' || tier === 'medium') &&
+        document.documentElement.getAttribute('data-anim-preloader') !== 'off' &&
+        !sessionStorage.getItem('lv8-seen')) {
       document.documentElement.setAttribute('data-preload', '1');
     }
   } catch (e) {}
@@ -118,6 +127,7 @@
            srcset="./assets/img/keyframe-book-sm.webp 800w, ./assets/img/keyframe-book.webp 1600w" sizes="100vw"
            width="1600" height="900" alt="" loading="lazy">
       <div class="film-scrim"></div>
+      <div class="film-rules" aria-hidden="true"><span></span><span></span><span></span></div>
       <div class="film-glow" id="welcomeArt"></div>
     </div>
 
@@ -139,9 +149,14 @@
       <p class="hero-sub" id="welcomeSub" data-out>Welcome to LawVault — your class notes, case laws, papers and exam resources, organised in one place.</p>
       <p class="festival-note" id="festivalNote" data-out aria-live="polite"></p>
       <div class="hero-links" data-out>
-        <a class="btn glint" href="#today"><span>Today's Notes ↓</span></a>
+        <a class="btn glint hero-go" href="#today"><span>Today's Notes</span><span class="hero-go-dot" aria-hidden="true">↓</span></a>
         <a class="btn ghost" href="#semesters">Browse Semesters →</a>
       </div>
+      <ul class="hero-stats" data-out aria-label="Library at a glance">
+        <li class="hero-stat"><span class="hero-stat-mark" aria-hidden="true">*</span><strong>Semester 1</strong><small>Now open</small></li>
+        <li class="hero-stat"><span class="hero-stat-mark" aria-hidden="true">*</span><strong>5 Papers</strong><small>Unit-by-unit notes</small></li>
+        <li class="hero-stat"><span class="hero-stat-mark" aria-hidden="true">*</span><strong>Google Drive</strong><small>Notes open straight from Drive</small></li>
+      </ul>
       <p class="label scroll-cue" data-out aria-hidden="true">Scroll<span class="scroll-cue-line"></span></p>
     </div>
 
@@ -200,6 +215,13 @@
       <span class="outro-mask"><span class="outro-inner accent" data-line><em>One</em> vault.</span></span></p>
     </div>
   </div>
+  <!-- Hold stops: a fast flick lands on the next chapter instead of
+       skipping two or three. --u = position through the stage scroll. -->
+  <i class="snap-stop" style="--u:0" aria-hidden="true"></i>
+  <i class="snap-stop" style="--u:0.29" aria-hidden="true"></i>
+  <i class="snap-stop" style="--u:0.60" aria-hidden="true"></i>
+  <i class="snap-stop" style="--u:0.85" aria-hidden="true"></i>
+  <i class="snap-stop" style="--u:0.985" aria-hidden="true"></i>
 </section>
 
 <!-- ============ CLOSING SHEET: the real library ============ -->
