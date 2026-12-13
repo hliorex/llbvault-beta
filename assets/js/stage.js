@@ -36,7 +36,7 @@
     if (mem > 0 && mem <= 1.5) return 'low';
     var tier;
     if (env.coarsePointer && (env.width || 0) < 820) {
-      tier = (cores >= 6 && (mem === 0 || mem >= 4)) ? 'medium' : 'low';
+      tier = (cores === 0 || cores >= 3) ? 'medium' : 'low';
     } else if (cores >= 8 && (mem === 0 || mem >= 8)) {
       tier = 'high';
     } else if (cores >= 4 || cores === 0) {
@@ -153,6 +153,67 @@
       root.removeAttribute('data-preload');
     }, 1500);
   }
+
+  /* Motion preference toggle in the footer (Auto / Full / Lite).
+     Stored in localStorage; the inline tier script applies it pre-paint. */
+  (function motionToggle() {
+    var footer = document.querySelector('.site-footer');
+    if (!footer) return;
+    var pref = 'auto';
+    try { pref = localStorage.getItem('lv8-motion') || 'auto'; } catch (e) {}
+    var row = document.createElement('div');
+    row.className = 'motion-row';
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'motion-btn';
+    btn.textContent = 'Animations: ' + pref.charAt(0).toUpperCase() + pref.slice(1);
+    btn.setAttribute('aria-label', 'Animations preference: ' + pref + '. Tap to change.');
+    btn.addEventListener('click', function () {
+      var next = pref === 'auto' ? 'full' : pref === 'full' ? 'lite' : 'auto';
+      try { localStorage.setItem('lv8-motion', next); } catch (e) {}
+      location.reload();
+    });
+    row.appendChild(btn);
+    footer.appendChild(row);
+  })();
+
+  /* First visit: ask about animations once. The choice is stored and
+     can be changed anytime from the footer Animations toggle. */
+  (function animationPrompt() {
+    var asked = null, pref = null;
+    try {
+      asked = localStorage.getItem('lv8-asked');
+      pref = localStorage.getItem('lv8-motion');
+    } catch (e) {}
+    if (asked || pref) return;
+    var box = document.createElement('div');
+    box.className = 'anim-prompt';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'Animation preference');
+    box.innerHTML =
+      '<p class="anim-prompt-title">Cinematic animations?</p>' +
+      '<p class="anim-prompt-text">LawVault can fly you through the library as you scroll. ' +
+      'Choose full animations, or a light and fast version. You can change this anytime ' +
+      'from the Animations setting in the footer.</p>' +
+      '<div class="anim-prompt-btns">' +
+      '<button type="button" class="anim-btn anim-btn-full">Full animations</button>' +
+      '<button type="button" class="anim-btn anim-btn-lite">Light &amp; fast</button>' +
+      '</div>' +
+      '<button type="button" class="anim-prompt-close" aria-label="Dismiss">\u00d7</button>';
+    document.body.appendChild(box);
+    requestAnimationFrame(function () { box.classList.add('show'); });
+    function choose(value) {
+      try {
+        localStorage.setItem('lv8-asked', '1');
+        if (value) localStorage.setItem('lv8-motion', value);
+      } catch (e) {}
+      if (value && ((value === 'full') !== cinematic)) location.reload();
+      else { box.classList.remove('show'); setTimeout(function () { box.remove(); }, 500); }
+    }
+    box.querySelector('.anim-btn-full').addEventListener('click', function () { choose('full'); });
+    box.querySelector('.anim-btn-lite').addEventListener('click', function () { choose('lite'); });
+    box.querySelector('.anim-prompt-close').addEventListener('click', function () { choose(null); });
+  })();
 
   if (!cinematic) {
     if (preloader && preloader.parentNode) preloader.parentNode.removeChild(preloader);
