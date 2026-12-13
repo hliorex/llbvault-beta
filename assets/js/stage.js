@@ -1,0 +1,375 @@
+/* LawVault v8 beta — stage.js
+   The scroll-film engine: one rAF loop drives a damped playhead over
+   four keyframe images (library wide -> shelves -> scales -> book ->
+   rewind), ivory chapter cards, the chapter rail, hero/outro copy and
+   the header state. Vanilla JS, no libraries. The flow is adapted
+   from the NAÏADE reference; all code here is original to LawVault.
+   Device tiers are decided before first paint (inline script in
+   index.html, mirrored by detectTier below):
+     high   full film + blur reveals + grain + glint
+     medium full film, no blur/grain/glint
+     low    static hero, stacked cards, no film loop at all
+     reduced static hero, no camera move
+   Pure helpers are exported for node unit tests when available. */
+(function () {
+  'use strict';
+
+  /* ---------- pure helpers (unit-testable) ---------- */
+  function clamp(v, lo, hi) {
+    lo = lo === undefined ? 0 : lo;
+    hi = hi === undefined ? 1 : hi;
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+  function range(u, a, b) { return clamp((u - a) / (b - a)); }
+  function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+
+  /* env: {reducedMotion, saveData, effectiveType, cores, memory,
+           coarsePointer, width} -> 'high' | 'medium' | 'low' | 'reduced' */
+  function detectTier(env) {
+    env = env || {};
+    var cores = env.cores || 0;
+    var mem = env.memory || 0;
+    if (env.reducedMotion) return 'reduced';
+    if (env.saveData || /^(slow-)?2g$/.test(env.effectiveType || '')) return 'low';
+    if (cores > 0 && cores <= 2) return 'low';
+    if (mem > 0 && mem <= 1.5) return 'low';
+    var tier;
+    if (env.coarsePointer && (env.width || 0) < 820) {
+      tier = (cores >= 6 && (mem === 0 || mem >= 4)) ? 'medium' : 'low';
+    } else if (cores >= 8 && (mem === 0 || mem >= 8)) {
+      tier = 'high';
+    } else if (cores >= 4 || cores === 0) {
+      tier = 'medium';
+    } else {
+      tier = 'low';
+    }
+    if (tier === 'high' && env.effectiveType === '3g') tier = 'medium';
+    return tier;
+  }
+
+  /* Scroll progress u (0..1 through the pinned stage) -> film playhead
+     t in keyframe units (0..3, then a fast rewind back to 0). Holds are
+     where the ivory cards live. */
+  var BEATS = [
+    [0, 0], [0.055, 0],      /* hero holds while its copy leaves */
+    [0.20, 1], [0.38, 1],    /* push to the shelves, card 01 */
+    [0.52, 2], [0.68, 2],    /* glide to the scales, card 02 */
+    [0.80, 3], [0.895, 3],   /* settle on the book, card 03 */
+    [0.955, 0], [1, 0]       /* rewind to the wide shot, outro */
+  ];
+  function playheadAt(u) {
+    u = clamp(u);
+    for (var i = 0; i < BEATS.length - 1; i++) {
+      var a = BEATS[i], b = BEATS[i + 1];
+      if (u <= b[0]) {
+        var k = b[0] === a[0] ? 0 : (u - a[0]) / (b[0] - a[0]);
+        /* ease within camera moves, stay linear through the rewind */
+        var eased = (b[1] < a[1]) ? k : k * k * (3 - 2 * k);
+        return lerp(a[1], b[1], eased);
+      }
+    }
+    return 0;
+  }
+
+  var CARDS = [
+    { inA: 0.215, inB: 0.255, outA: 0.335, outB: 0.375, side: 'left' },
+    { inA: 0.535, inB: 0.575, outA: 0.635, outB: 0.675, side: 'right' },
+    { inA: 0.810, inB: 0.845, outA: 0.865, outB: 0.895, side: 'left' }
+  ];
+  function cardAmount(u, w) {
+    if (u <= w.inA || u >= w.outB) return 0;
+    if (u < w.inB) return easeOutCubic(range(u, w.inA, w.inB));
+    if (u <= w.outA) return 1;
+    var t = range(u, w.outA, w.outB);
+    return 1 - t * t * t;
+  }
+
+  var HERO_OUT = [0.008, 0.075];
+  var OUTRO_IN = [0.93, 0.985];
+
+  function chapterAt(u) {
+    if (u < 0.19 || u > 0.91) return -1;
+    if (u < 0.51) return 0;
+    if (u < 0.79) return 1;
+    return 2;
+  }
+
+  /* Which two keyframes are visible at playhead t, and how far the
+     upper one has faded in. Base frame is always fully opaque so the
+     crossfade never darkens against the ink background. */
+  function frameBlend(t) {
+    t = clamp(t, 0, 3);
+    var base = Math.min(2, Math.floor(t));
+    if (t >= 3) return { base: 3, top: -1, topOpacity: 0 };
+    var frac = t - base;
+    return { base: base, top: base + 1, topOpacity: frac * frac * (3 - 2 * frac) };
+  }
+
+  /* Camera pose per keyframe: scale + translate (%) from arrival to
+     departure, interpolated by the frame's local phase. */
+  var POSES = [
+    { s0: 1.05, s1: 1.17, x0: 1.5, x1: -1.5, y0: 0, y1: 1 },     /* library: push in */
+    { s0: 1.15, s1: 1.06, x0: -2, x1: 2, y0: -1, y1: 1 },       /* shelves: glide */
+    { s0: 1.05, s1: 1.16, x0: 0, x1: 0, y0: 1.5, y1: -1.5 },    /* scales: rise */
+    { s0: 1.17, s1: 1.07, x0: 2, x1: -2, y0: 0, y1: 0 }         /* book: settle */
+  ];
+  function poseAt(i, t) {
+    var p = POSES[i];
+    var phase = clamp(t - i + 0.5);
+    return {
+      scale: lerp(p.s0, p.s1, phase),
+      x: lerp(p.x0, p.x1, phase),
+      y: lerp(p.y0, p.y1, phase)
+    };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      clamp: clamp, range: range, easeOutCubic: easeOutCubic,
+      detectTier: detectTier, playheadAt: playheadAt,
+      cardAmount: cardAmount, chapterAt: chapterAt,
+      frameBlend: frameBlend, poseAt: poseAt,
+      BEATS: BEATS, CARDS: CARDS, HERO_OUT: HERO_OUT, OUTRO_IN: OUTRO_IN
+    };
+  }
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+  /* ---------- browser engine ---------- */
+  var root = document.documentElement;
+  var tier = root.getAttribute('data-tier') || 'low';
+  var cinematic = tier === 'high' || tier === 'medium';
+  var preloader = document.getElementById('preloader');
+
+  function finishPreloader() {
+    if (!preloader) return;
+    var bar = document.getElementById('preloaderBar');
+    if (bar) bar.style.transform = 'scaleX(1)';
+    preloader.classList.add('lift');
+    document.body.style.overflow = '';
+    try { sessionStorage.setItem('lv8-seen', '1'); } catch (e) {}
+    setTimeout(function () {
+      if (preloader && preloader.parentNode) preloader.parentNode.removeChild(preloader);
+      root.removeAttribute('data-preload');
+    }, 1500);
+  }
+
+  if (!cinematic) {
+    if (preloader && preloader.parentNode) preloader.parentNode.removeChild(preloader);
+    return; /* low / reduced: static hero, app.js owns the rest */
+  }
+
+  /* Preloader: hold on the wordmark until the hero frame is ready,
+     hard cap 2.5s so it can never trap the reader. */
+  if (root.getAttribute('data-preload') === '1' && preloader) {
+    document.body.style.overflow = 'hidden';
+    var heroImg = document.querySelector('.film-frame[data-frame="0"]');
+    var barEl = document.getElementById('preloaderBar');
+    if (barEl) requestAnimationFrame(function () { barEl.style.transform = 'scaleX(0.72)'; });
+    var lifted = false;
+    var lift = function () { if (!lifted) { lifted = true; finishPreloader(); } };
+    if (heroImg && heroImg.complete && heroImg.naturalWidth > 0) setTimeout(lift, 450);
+    else if (heroImg) { heroImg.addEventListener('load', lift); heroImg.addEventListener('error', lift); }
+    setTimeout(lift, 2500);
+  } else if (preloader && preloader.parentNode) {
+    preloader.parentNode.removeChild(preloader);
+  }
+
+  var stage = document.getElementById('home');
+  var film = document.getElementById('film');
+  var frames = Array.prototype.slice.call(document.querySelectorAll('.film-frame'));
+  var heroCopy = document.getElementById('heroCopy');
+  var heroOuts = heroCopy ? Array.prototype.slice.call(heroCopy.querySelectorAll('[data-out]')) : [];
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.stage-card'));
+  var rail = document.getElementById('chapterRail');
+  var railFill = document.getElementById('railFill');
+  var railStops = rail ? Array.prototype.slice.call(rail.querySelectorAll('.rail-stop')) : [];
+  var outro = document.getElementById('outro');
+  var outroLines = outro ? Array.prototype.slice.call(outro.querySelectorAll('[data-line]')) : [];
+  var header = document.getElementById('siteHeader');
+  var sheet = document.getElementById('library');
+  if (!stage || !film || frames.length < 4) return;
+
+  var isMobile = window.innerWidth < 768;
+  var cardSizes = [0, 0, 0];
+  function measure() {
+    isMobile = window.innerWidth < 768;
+    cards.forEach(function (c, i) {
+      cardSizes[i] = isMobile ? c.offsetHeight : c.offsetWidth;
+    });
+  }
+  measure();
+  window.addEventListener('resize', measure, { passive: true });
+
+  function stageProgress() {
+    var rect = stage.getBoundingClientRect();
+    var total = stage.offsetHeight - window.innerHeight;
+    if (total <= 0) return { u: 0, onScreen: false };
+    return {
+      u: clamp(-rect.top / total),
+      onScreen: rect.bottom > 0 && rect.top < window.innerHeight
+    };
+  }
+
+  var playhead = playheadAt(stageProgress().u);
+  var last = performance.now();
+  var rafId = 0;
+  var running = false;
+  var lastKey = '';
+
+  function styleCard(el, e, side) {
+    var off = (1 - e) * 102;
+    el.style.transform = isMobile
+      ? 'translate3d(0,' + off + '%,0)'
+      : 'translate3d(' + (side === 'left' ? -off : off) + '%,0,0)';
+    el.style.visibility = e < 0.002 ? 'hidden' : 'visible';
+    el.style.pointerEvents = e > 0.6 ? 'auto' : 'none';
+    var kids = el.querySelectorAll('[data-k]');
+    for (var i = 0; i < kids.length; i++) {
+      var k = clamp((e - 0.25 - i * 0.07) / 0.5);
+      kids[i].style.opacity = String(k);
+      kids[i].style.transform = 'translate3d(0,' + ((1 - k) * 24) + 'px,0)';
+    }
+  }
+
+  function tick(now) {
+    rafId = requestAnimationFrame(tick);
+    var dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    var sp = stageProgress();
+
+    /* header: transparent over the film, solid over the sheet */
+    if (header && sheet) {
+      var sheetTop = sheet.getBoundingClientRect().top;
+      header.classList.toggle('on-sheet', sheetTop <= 72);
+    }
+    if (!sp.onScreen) return;
+
+    /* damped playhead: chases scroll, never jumps */
+    var target = playheadAt(sp.u);
+    var rate = tier === 'high' ? 3.4 : 5.2;
+    playhead += (target - playhead) * (1 - Math.exp(-dt * rate));
+    if (Math.abs(target - playhead) < 0.0004) playhead = target;
+
+    var key = sp.u.toFixed(4) + '|' + playhead.toFixed(4) + '|' + (isMobile ? 'm' : 'd');
+    if (key === lastKey) return;
+    lastKey = key;
+    var u = sp.u;
+
+    /* cards + film narrowing */
+    var active = -1, activeE = 0;
+    CARDS.forEach(function (w, i) {
+      var e = cardAmount(u, w);
+      if (cards[i]) styleCard(cards[i], e, w.side);
+      if (e > activeE) { activeE = e; active = i; }
+    });
+    if (active >= 0 && activeE > 0.001) {
+      var size = (cardSizes[active] || 0) * activeE;
+      if (isMobile) {
+        film.style.clipPath = 'inset(0 0 ' + size + 'px 0)';
+      } else if (CARDS[active].side === 'left') {
+        film.style.clipPath = 'inset(0 0 0 ' + size + 'px)';
+      } else {
+        film.style.clipPath = 'inset(0 ' + size + 'px 0 0)';
+      }
+    } else {
+      film.style.clipPath = '';
+    }
+
+    /* film frames: crossfade + camera pose; lean away from the card */
+    var blend = frameBlend(playhead);
+    var lean = 0;
+    if (active >= 0 && !isMobile) lean = (CARDS[active].side === 'left' ? 1 : -1) * activeE * 2.4;
+    frames.forEach(function (img, i) {
+      var o = 0;
+      if (i === blend.base) o = 1;
+      else if (i === blend.top) o = blend.topOpacity;
+      img.style.opacity = String(o);
+      if (o > 0) {
+        var pose = poseAt(i, playhead);
+        var zoom = pose.scale * (1 + 0.045 * activeE);
+        img.style.transform =
+          'translate3d(' + (pose.x + lean) + '%,' + pose.y + '%,0) scale(' + zoom + ')';
+      }
+    });
+
+    /* hero copy blurs away in stagger (blur on high tier only) */
+    var hk = range(u, HERO_OUT[0], HERO_OUT[1]);
+    var stagger = heroOuts.length > 1 ? 0.4 / (heroOuts.length - 1) : 0;
+    heroOuts.forEach(function (n, i) {
+      var k = clamp((hk - i * stagger) / 0.6);
+      n.style.opacity = String(1 - k);
+      n.style.transform = 'translate3d(0,' + (-k * 28) + 'px,0)';
+      if (tier === 'high') n.style.filter = k > 0.001 ? 'blur(' + (k * 12).toFixed(1) + 'px)' : '';
+    });
+    if (heroCopy) {
+      heroCopy.style.visibility = hk >= 1 ? 'hidden' : 'visible';
+      var links = heroCopy.querySelector('.hero-links');
+      if (links) links.style.pointerEvents = hk > 0.4 ? 'none' : 'auto';
+    }
+
+    /* chapter rail */
+    var chapter = chapterAt(u);
+    if (rail) {
+      rail.style.opacity = chapter < 0 ? '0' : '1';
+      if (railFill) railFill.style.transform = 'scaleY(' + range(u, 0.06, 0.95).toFixed(4) + ')';
+      railStops.forEach(function (s, i) {
+        if (i === chapter) s.setAttribute('data-on', '');
+        else s.removeAttribute('data-on');
+      });
+    }
+
+    /* outro lines rise from their masks over a dimmed wide shot */
+    var ok = range(u, OUTRO_IN[0], OUTRO_IN[1]);
+    if (outro) {
+      outro.style.visibility = ok <= 0 ? 'hidden' : 'visible';
+      outro.style.background = 'rgba(6,8,9,' + (ok * 0.42).toFixed(3) + ')';
+      outroLines.forEach(function (n, i) {
+        var t = clamp((ok - i * 0.2) / 0.72);
+        n.style.transform = 'translate3d(0,' + ((1 - easeOutCubic(t)) * 112) + '%,0)';
+      });
+    }
+  }
+
+  function start() {
+    if (running) return;
+    running = true;
+    last = performance.now();
+    rafId = requestAnimationFrame(tick);
+  }
+  function stop() {
+    running = false;
+    cancelAnimationFrame(rafId);
+  }
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(function (entries) {
+      if (entries[0].isIntersecting && !document.hidden) start();
+      else stop();
+    }, { rootMargin: '12% 0px' }).observe(stage);
+  } else {
+    start();
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) stop();
+    else if (stageProgress().onScreen) start();
+  });
+  start();
+
+  /* Long anchor jumps (nav / card buttons to sections below the film)
+     land instantly instead of smooth-scrolling through the whole
+     camera move; short hops keep the smooth behaviour. */
+  document.addEventListener('click', function (ev) {
+    var a = ev.target && ev.target.closest ? ev.target.closest('a[href^="#"]') : null;
+    if (!a) return;
+    var id = a.getAttribute('href').slice(1);
+    if (!id || id === 'home') return;
+    var el = document.getElementById(id);
+    if (!el) return;
+    var dist = Math.abs(el.getBoundingClientRect().top);
+    if (dist > window.innerHeight * 2.5) {
+      ev.preventDefault();
+      el.scrollIntoView({ behavior: 'auto', block: 'start' });
+      history.replaceState(null, '', '#' + id);
+    }
+  });
+})();
